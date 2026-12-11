@@ -32,7 +32,7 @@ int vboTriangleIndices = 0;
 int hTextureObject = 0;
 int tiuIndex = 1;
 
-Texture texture = TextureLoader.LoadFromFile("test.jpg");
+Texture texture = TextureLoader.LoadFromFile("fire.png");
 
 List<SceneGraphNode> sceneGraph = new List<SceneGraphNode>();
 
@@ -54,6 +54,8 @@ sceneGraph[2].AddChild(new SceneGraphNode(Mesh.CreateSphere(20, new Vector3(1, 0
 List<float> vPositions = new List<float>();
 List<float> vColors = new List<float>();
 List<float> vTextelLocation = new List<float>();
+List<float> vNormals = new List<float>();
+
 List<int> vIndexes = new List<int>();
 List<List<Matrix4x4>> Ms = new List<List<Matrix4x4>>();
 List<int> indexOffsets = new List<int>();
@@ -62,13 +64,15 @@ foreach (SceneGraphNode sceneGraphNode in sceneGraph)
 {
     List<Matrix4x4> tempM = new List<Matrix4x4>();
     tempM.Add(Matrix4x4.Identity);
-    sceneGraphNode.getVertexIndexColorLists(vPositions, vColors, vIndexes, tempM, indexOffsets, vTextelLocation);
+    sceneGraphNode.getVertexIndexColorLists(vPositions, vColors, vIndexes, tempM, indexOffsets, vTextelLocation, vNormals);
     Ms.Add(tempM);
 }
 
 float[] vertexPositions = vPositions.ToArray();
 float[] vertexColors = vColors.ToArray();
 float[] textelPositions = vTextelLocation.ToArray();
+float[] vertexNormals = vNormals.ToArray();
+
 int[] indexes = vIndexes.ToArray();
 
 
@@ -97,7 +101,7 @@ w.Load += () =>
     GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int) TextureMagFilter.Nearest);
     GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int) TextureMinFilter.Linear);
     GL.PixelStore(PixelStoreParameter.UnpackAlignment,1);
-    GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Srgb8, texture.Width, texture.Height, 0, PixelFormat.Rgb, PixelType.UnsignedByte, texture.Pixels);
+    GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Srgb8Alpha8, texture.Width, texture.Height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, texture.Pixels);
     
 
 
@@ -133,15 +137,25 @@ w.Load += () =>
                              	in vec3 inPos;
                              	in vec3 inColor;
                              	in vec2 inTextelLocation;
-                             	uniform mat4 inMatrix;
+                             	in vec3 inVertexNormal;
+                             	
+                             	uniform mat4 inMVP;
+                             	uniform mat4 inMNormal;
+                             	uniform mat4 inM;
+                             	
                              	out vec3 fromVSoutColor;
+                             	out vec4 outVertexNormal;
                              	out vec2 outTextelLocation;
+                             	out vec4 outWorldCoordinates;
 
+                             
                              	void main()
                              	{
-                             		gl_Position = inMatrix * vec4(inPos, 1.0);
+                             		gl_Position = inMVP * vec4(inPos, 1.0);
+                             		outVertexNormal = inMNormal * vec4(inVertexNormal, 1.0);
                              		fromVSoutColor = inColor;
                              		outTextelLocation = inTextelLocation;
+                             		outWorldCoordinates = inM * vec4(inPos, 1.0);;
                              	}
                              """;
     var hVertexShader = GL.CreateShader(ShaderType.VertexShader);
@@ -155,15 +169,68 @@ w.Load += () =>
     var FragmentShaderSource = """
                                	#version 400 core
 
-                               	out vec4 outColor;
                                	in vec3 fromVSoutColor;
+                               	in vec4 outVertexNormal;
                                	in vec2 outTextelLocation;
-                               	uniform sampler2D textureTest;
+                               	in vec4 outWorldCoordinates;
                                	
+                               	uniform sampler2D textureTest;
+                               	uniform vec3 pointLightLocation;
+                               	uniform vec3 cameraLocation;
+                               	uniform float inTime;
+                               	
+                               	out vec4 outColor;
+                                uvec3 pcg3d(uvec3 v)
+                                {
+                                    v = v * 1664525u + 1013904223u;
+                                    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+                                    v ^= v >> 16u;
+                                    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+                                    return v;
+                                }
+                               
+                                vec3 random3(vec3 f)
+                                {
+                                    uvec3 u = pcg3d(floatBitsToUint(f));
+                                    return vec3(u) / 4294967295.0;
+                                }
+                               
+                                vec3 noise(vec2 coord)
+                                {
+                                    vec3 intCoord = floor(vec3(coord, 0.0));
+                                    vec3 a = random3(intCoord + vec3(0.0, 0.0, 0.0));
+                                    vec3 b = random3(intCoord + vec3(1.0, 0.0, 0.0));
+                                    vec3 c = random3(intCoord + vec3(0.0, 1.0, 0.0));
+                                    vec3 d = random3(intCoord + vec3(1.0, 1.0, 0.0));
+                                    
+                                    return mix(
+                                            mix(a, b, fract(coord.x)),
+                                            mix(c, d, fract(coord.x)),
+                                            fract(coord.y));
+                                }
+                               
                                	void main()
                                	{
                                	    vec4 texelColor = texture(textureTest, outTextelLocation);
-                               		outColor = texelColor;
+                               	    //texelColor = vec4(texelColor.a,texelColor.a,texelColor.a,texelColor.a);
+                                    float random = noise(gl_FragCoord.xy - vec2(0, inTime*2.)).x;
+                                    outColor = vec4(1,random,0,1);
+                                    return;
+                                    if (random >= texelColor.a) {
+                                        discard;
+                                    }
+                                    
+                               		vec3 toLight = normalize(pointLightLocation - outWorldCoordinates.xyz);
+                               		float lambertStrength = max(0.0,dot(normalize(outVertexNormal.xyz), toLight));
+                               		outColor = texelColor * lambertStrength;
+                               		
+                               		vec3 toCamera = normalize(outWorldCoordinates.xyz - cameraLocation);
+                               		vec3 lightDirection = reflect(toLight,outVertexNormal.xyz);
+                               		float phongStrength = max(0.0,dot(lightDirection, toCamera));
+                               
+                               		
+                               		
+                               		outColor += vec4(1.0, 1.0, 1.0, 1.0) * pow(phongStrength,40);
                                	}
                                """;
     var hFragmentShader = GL.CreateShader(ShaderType.FragmentShader);
@@ -203,6 +270,11 @@ w.Load += () =>
     GL.BindBuffer(BufferTarget.ArrayBuffer, vboTextelPositions);
     GL.BufferData(BufferTarget.ArrayBuffer, textelPositions.Length * sizeof(float), textelPositions,
         BufferUsageHint.StaticDraw);
+    
+    var vboVertexNormal = GL.GenBuffer();
+    GL.BindBuffer(BufferTarget.ArrayBuffer, vboVertexNormal);
+    GL.BufferData(BufferTarget.ArrayBuffer, vertexNormals.Length * sizeof(float), vertexNormals,
+        BufferUsageHint.StaticDraw);
 
     //set up a vao
     vaoTriangle = GL.GenVertexArray();
@@ -230,6 +302,14 @@ w.Load += () =>
         GL.EnableVertexAttribArray(textelAttribIndex);
         GL.BindBuffer(BufferTarget.ArrayBuffer, vboTextelPositions);
         GL.VertexAttribPointer(textelAttribIndex, 2, VertexAttribPointerType.Float, false, 0, 0);
+    }
+    
+    var normalAttribVertex = GL.GetAttribLocation(hProgram, "inVertexNormal");
+    if (normalAttribVertex != -1)
+    {
+        GL.EnableVertexAttribArray(normalAttribVertex);
+        GL.BindBuffer(BufferTarget.ArrayBuffer, vboVertexNormal);
+        GL.VertexAttribPointer(normalAttribVertex, 3, VertexAttribPointerType.Float, false, 0, 0);
     }
 
     //check for errors during all previous calls
@@ -262,6 +342,11 @@ w.RenderFrame += fea =>
     GL.ActiveTexture(TextureUnit.Texture0 + tiuIndex);
     GL.BindTexture(TextureTarget.Texture2D, hTextureObject);
     GL.Uniform1(GL.GetUniformLocation(hProgram, "textureTest"), tiuIndex);
+    GL.Uniform3(GL.GetUniformLocation(hProgram, "pointLightLocation"), new OpenTK.Mathematics.Vector3(10f, 10f, -10f));
+    GL.Uniform3(GL.GetUniformLocation(hProgram, "cameraLocation"), new OpenTK.Mathematics.Vector3(cameraPosition.X, cameraPosition.Y,cameraPosition.Z));
+    GL.Uniform1(GL.GetUniformLocation(hProgram, "inTime"), (float) time);
+
+
     
     GL.BindVertexArray(vaoTriangle);
     GL.BindBuffer(BufferTarget.ElementArrayBuffer, vboTriangleIndices);
@@ -285,8 +370,14 @@ w.Run();
 int renderElements(SceneGraphNode sceneGraphNode, Matrix4x4 M, Matrix4x4 PV, int index)
 {
     
-    Matrix4x4 MVP = M * PV;
-    GL.UniformMatrix4(GL.GetUniformLocation(hProgram, "inMatrix"), 1, false, ref MVP.M11);
+    Matrix4x4 MVP = M*PV;
+    Matrix4x4.Invert(M, out Matrix4x4 inv);
+    Matrix4x4 MNormal = Matrix4x4.Multiply(Matrix4x4.Transpose(inv), M.GetDeterminant());
+
+    GL.UniformMatrix4(GL.GetUniformLocation(hProgram, "inMVP"), 1, false, ref MVP.M11);
+    GL.UniformMatrix4(GL.GetUniformLocation(hProgram, "inMNormal"), 1, false, ref MNormal.M11);
+    GL.UniformMatrix4(GL.GetUniformLocation(hProgram, "inM"), 1, false, ref M.M11);
+    
     GL.DrawElements(PrimitiveType.Triangles, sceneGraphNode.mesh.Tris.Count * 3, DrawElementsType.UnsignedInt,
         index * sizeof(uint));
     index += sceneGraphNode.mesh.Tris.Count * 3;
@@ -318,7 +409,7 @@ public class SceneGraphNode
     }
 
     public void getVertexIndexColorLists(List<float> vertexPositions, List<float> vertexColors,
-        List<int> indexes, List<Matrix4x4> Ms, List<int> indexOffsets, List<float> textelLocations)
+        List<int> indexes, List<Matrix4x4> Ms, List<int> indexOffsets, List<float> textelLocations, List<float> vertexNormals)
     {
         Debug.Assert(vertexPositions != null && vertexColors != null && indexes != null);
         int indexOfSet = vertexPositions.Count / 3;
@@ -335,6 +426,10 @@ public class SceneGraphNode
             vertexColors.Add(vertex.Color.Z);
             textelLocations.Add(vertex.TexCoord.X);
             textelLocations.Add(vertex.TexCoord.Y);
+            vertexNormals.Add(vertex.Normal.X);
+            vertexNormals.Add(vertex.Normal.Y);
+            vertexNormals.Add(vertex.Normal.Z);
+            
         }
         
         foreach (var tri in mesh.Tris)
@@ -348,7 +443,7 @@ public class SceneGraphNode
         {
             Ms.Add(transform);
             child.getVertexIndexColorLists(vertexPositions, vertexColors,
-                indexes, Ms, indexOffsets, textelLocations);
+                indexes, Ms, indexOffsets, textelLocations, vertexNormals);
         }
     }
 }
